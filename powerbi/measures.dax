@@ -1,0 +1,266 @@
+// =====================================================================
+// Seller & BU Response Performance: Power BI model (Power Query + DAX)
+// Tables: Conversations (fact, one row per side conversation), Calendar
+// Fiscal year runs April to March (Q1 = Apr-Jun, Q2 = Jul-Sep, ...)
+// Placeholder values are marked <...>; replace them with your own.
+// =====================================================================
+
+
+// ---------------------------------------------------------------------
+// 1. POWER QUERY: combine every monthly Parquet file from SharePoint
+// ---------------------------------------------------------------------
+/*
+let
+    Source   = SharePoint.Files("https://<tenant>.sharepoint.com/sites/<site>", [ApiVersion = 15]),
+    Files    = Table.SelectRows(Source, each
+                   Text.StartsWith([Name], "conversations_") and [Extension] = ".parquet"),
+    Parsed   = Table.AddColumn(Files, "Data", each Parquet.Document([Content])),
+    Combined = Table.Combine(Parsed[Data]),
+    Typed    = Table.TransformColumnTypes(Combined, {
+                   {"month", type date}, {"started_date", type date},
+                   {"started_at", type datetime}, {"first_cs_message_at", type datetime},
+                   {"first_reply_at", type datetime}, {"ticket_created_at", type datetime},
+                   {"extracted_at", type datetime}, {"first_response_hours", type number},
+                   {"ticket_id", Int64.Type}, {"on_vendor_list", type logical}})
+in
+    Typed
+*/
+
+
+// ---------------------------------------------------------------------
+// 2. CALENDAR TABLE (marked as date table on [Date])
+//    Relationship: Calendar[Date] 1 -> * Conversations[started_date]
+//    Sort "Month label" by "Month sort"; "Fiscal Quarter" by "Fiscal Quarter Sort"
+// ---------------------------------------------------------------------
+Calendar =
+VAR StartDate = DATE ( YEAR ( MIN ( Conversations[started_date] ) ), MONTH ( MIN ( Conversations[started_date] ) ), 1 )
+VAR EndDate   = EOMONTH ( MAX ( Conversations[started_date] ), 0 )
+RETURN
+    ADDCOLUMNS (
+        ADDCOLUMNS (
+            CALENDAR ( StartDate, EndDate ),
+            "Month", DATE ( YEAR ( [Date] ), MONTH ( [Date] ), 1 ),
+            "Month label", FORMAT ( [Date], "mmm yyyy" ),
+            "Month sort", YEAR ( [Date] ) * 100 + MONTH ( [Date] ),
+            "Year", YEAR ( [Date] ),
+            "FY Start Year", IF ( MONTH ( [Date] ) >= 4, YEAR ( [Date] ), YEAR ( [Date] ) - 1 ),
+            "Fiscal Q", ROUNDUP ( MOD ( MONTH ( [Date] ) - 4, 12 ) / 3 + 0.01, 0 )
+        ),
+        "Fiscal Quarter", "FY" & RIGHT ( [FY Start Year], 2 ) & "/" & RIGHT ( [FY Start Year] + 1, 2 ) & " Q" & [Fiscal Q],
+        "Fiscal Quarter Sort", [FY Start Year] * 10 + [Fiscal Q]
+    )
+
+
+// ---------------------------------------------------------------------
+// 3. CALCULATED COLUMNS ON Conversations
+// ---------------------------------------------------------------------
+
+// Business unit escalation mailboxes -> BU label (mailbox names are placeholders)
+BU =
+SWITCH ( LOWER ( Conversations[counterparty] ),
+    "bu-a-escalation@<company-domain>", "BU A",
+    "bu-b-escalation@<company-domain>", "BU B",
+    "bu-c-escalation@<company-domain>", "BU C",
+    BLANK () )
+
+// Read from the email, not from [BU], to avoid a circular dependency when
+// BU is sorted by this column
+BU Sort =
+SWITCH ( LOWER ( Conversations[counterparty] ),
+    "bu-a-escalation@<company-domain>", 1,
+    "bu-b-escalation@<company-domain>", 2,
+    "bu-c-escalation@<company-domain>", 3,
+    BLANK () )
+
+// Person who sent the first genuine reply (email when no display name)
+Responder =
+VAR Nm = Conversations[first_reply_name]
+RETURN IF ( ISBLANK ( Nm ) || Nm = "", Conversations[first_reply_by], Nm )
+
+// Wait bucket for the "How long replies take" chart
+Wait Bucket =
+VAR H = Conversations[first_response_hours]
+RETURN
+    SWITCH ( TRUE (),
+        ISBLANK ( H ), BLANK (),
+        H < 1, "< 1 hour",
+        H < 4, "1–4 hours",
+        H < 24, "4–24 hours",
+        H < 72, "1–3 days",
+        H < 168, "3–7 days",
+        "Over 7 days" )
+
+
+// ---------------------------------------------------------------------
+// 4. CORE MEASURES
+// ---------------------------------------------------------------------
+
+Side Convos =
+COALESCE ( CALCULATE ( COUNTROWS ( Conversations ),
+    Conversations[response_status] <> "Started before extract window" ), 0 )
+
+Tickets =
+COALESCE ( CALCULATE ( DISTINCTCOUNT ( Conversations[ticket_id] ),
+    Conversations[response_status] <> "Started before extract window" ), 0 )
+
+Vendors =
+CALCULATE ( DISTINCTCOUNT ( Conversations[vendor] ),
+    Conversations[party_type] = "External",
+    Conversations[response_status] <> "Started before extract window" )
+
+Replied =
+COALESCE ( CALCULATE ( COUNTROWS ( Conversations ), Conversations[response_status] = "Replied" ), 0 )
+
+Awaiting Reply =
+COALESCE ( CALCULATE ( COUNTROWS ( Conversations ), Conversations[response_status] = "No reply yet" ), 0 )
+
+Reply Rate =
+DIVIDE ( [Replied], [Side Convos] )
+
+Median FRT (h) =
+CALCULATE ( MEDIAN ( Conversations[first_response_hours] ), Conversations[response_status] = "Replied" )
+
+Avg FRT (h) =
+CALCULATE ( AVERAGE ( Conversations[first_response_hours] ), Conversations[response_status] = "Replied" )
+
+FRT Target (h) = 24
+
+% Replied Within Target =
+VAR Target = [FRT Target (h)]
+RETURN DIVIDE (
+    CALCULATE ( COUNTROWS ( Conversations ),
+        Conversations[response_status] = "Replied",
+        Conversations[first_response_hours] <= Target ),
+    [Replied] )
+
+Median FRT Colour =
+VAR M = [Median FRT (h)]
+RETURN SWITCH ( TRUE (), ISBLANK ( M ), BLANK (), M > [FRT Target (h)], "#C62828", "#111827" )
+
+Last Refreshed =
+"Data extracted " & FORMAT ( MAX ( Conversations[extracted_at] ), "d mmm yyyy, h:mm AM/PM" )
+
+
+// ---------------------------------------------------------------------
+// 5. CARD COMPARISONS (shown under each card)
+// ---------------------------------------------------------------------
+
+Median FRT Prev Month (h) =
+CALCULATE ( [Median FRT (h)], DATEADD ( 'Calendar'[Date], -1, MONTH ) )
+
+Median FRT Change (h) =
+VAR Curr = [Median FRT (h)]
+VAR Prev = [Median FRT Prev Month (h)]
+RETURN IF ( HASONEVALUE ( 'Calendar'[Month label] ) && NOT ISBLANK ( Curr ) && NOT ISBLANK ( Prev ), Curr - Prev )
+
+
+// ---------------------------------------------------------------------
+// 6. FIXED-QUARTER SELLER SCORECARD (Q1 Apr-Jun vs Q2 Jul-Sep)
+//    Medians need at least [Min Replies for KPI] replies to be shown
+// ---------------------------------------------------------------------
+
+Min Replies for KPI = 5
+
+Replies Q1 =
+CALCULATE ( [Replied], REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = "FY26/27 Q1" )
+
+Replies Q2 =
+CALCULATE ( [Replied], REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = "FY26/27 Q2" )
+
+Replies Change Q1 to Q2 =
+COALESCE ( [Replies Q2], 0 ) - COALESCE ( [Replies Q1], 0 )
+
+Median Q1 (Apr-Jun) =
+IF ( [Replies Q1] >= [Min Replies for KPI],
+    CALCULATE ( [Median FRT (h)], REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = "FY26/27 Q1" ) )
+
+Median Q2 (Jul-Sep) =
+IF ( [Replies Q2] >= [Min Replies for KPI],
+    CALCULATE ( [Median FRT (h)], REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = "FY26/27 Q2" ) )
+
+Median Change Q1 to Q2 =
+VAR QOne = [Median Q1 (Apr-Jun)]
+VAR QTwo = [Median Q2 (Jul-Sep)]
+RETURN IF ( NOT ISBLANK ( QOne ) && NOT ISBLANK ( QTwo ), QTwo - QOne )
+// Format string: ▲ 0.00;▼ 0.00;0.00
+
+Q1 to Q2 Change Colour =
+VAR Chg = [Median Change Q1 to Q2]
+RETURN SWITCH ( TRUE (), ISBLANK ( Chg ), BLANK (), Chg < 0, "#2E7D32", Chg > 0, "#C62828", "#616161" )
+
+// Card: median for the latest fiscal quarter, vendors with 5+ replies only
+Median This Quarter (5+ replies) =
+VAR LatestDay = CALCULATE ( MAX ( Conversations[started_date] ), REMOVEFILTERS ( 'Calendar' ) )
+VAR Q = LOOKUPVALUE ( 'Calendar'[Fiscal Quarter], 'Calendar'[Date], LatestDay )
+VAR QualifyingVendors =
+    FILTER (
+        CALCULATETABLE ( VALUES ( Conversations[vendor] ), REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = Q ),
+        CALCULATE ( [Replied], REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = Q ) >= [Min Replies for KPI] )
+RETURN CALCULATE ( [Median FRT (h)], REMOVEFILTERS ( 'Calendar' ), 'Calendar'[Fiscal Quarter] = Q, QualifyingVendors )
+
+This Quarter Card Title =
+VAR LatestDay = CALCULATE ( MAX ( Conversations[started_date] ), REMOVEFILTERS ( 'Calendar' ) )
+RETURN "Median " & LOOKUPVALUE ( 'Calendar'[Fiscal Quarter], 'Calendar'[Date], LatestDay )
+
+
+// ---------------------------------------------------------------------
+// 7. ROLLING BU SCORECARD (M-2 vs M-1, the latest two months in the data)
+// ---------------------------------------------------------------------
+
+M-1 Start =
+VAR LatestDay = CALCULATE ( MAX ( Conversations[started_date] ), REMOVEFILTERS () )
+RETURN DATE ( YEAR ( LatestDay ), MONTH ( LatestDay ), 1 )
+
+Replies M-1 =
+VAR MStart = [M-1 Start]
+RETURN COALESCE ( CALCULATE ( [Replied], REMOVEFILTERS ( 'Calendar' ),
+    DATESBETWEEN ( 'Calendar'[Date], MStart, EOMONTH ( MStart, 0 ) ) ), 0 )
+
+Replies M-2 =
+VAR MStart = EDATE ( [M-1 Start], -1 )
+RETURN COALESCE ( CALCULATE ( [Replied], REMOVEFILTERS ( 'Calendar' ),
+    DATESBETWEEN ( 'Calendar'[Date], MStart, EOMONTH ( MStart, 0 ) ) ), 0 )
+
+Replies Change M-2 to M-1 = [Replies M-1] - [Replies M-2]
+// Format string: ▲ 0;▼ 0;0
+
+Median M-1 (h) =
+VAR MStart = [M-1 Start]
+RETURN CALCULATE ( [Median FRT (h)], REMOVEFILTERS ( 'Calendar' ),
+    DATESBETWEEN ( 'Calendar'[Date], MStart, EOMONTH ( MStart, 0 ) ) )
+
+Median M-2 (h) =
+VAR MStart = EDATE ( [M-1 Start], -1 )
+RETURN CALCULATE ( [Median FRT (h)], REMOVEFILTERS ( 'Calendar' ),
+    DATESBETWEEN ( 'Calendar'[Date], MStart, EOMONTH ( MStart, 0 ) ) )
+
+// "Before" is reserved in DAX, so the variables use other names
+Median Change M-2 to M-1 =
+VAR PrevMonthMedian = [Median M-2 (h)]
+VAR LastMonthMedian = [Median M-1 (h)]
+RETURN IF ( NOT ISBLANK ( PrevMonthMedian ) && NOT ISBLANK ( LastMonthMedian ), LastMonthMedian - PrevMonthMedian )
+// Format string: ▲ 0.00;▼ 0.00;0.00
+
+M-2 to M-1 Change Colour =
+VAR Chg = [Median Change M-2 to M-1]
+RETURN SWITCH ( TRUE (), ISBLANK ( Chg ), BLANK (), Chg < 0, "#2E7D32", Chg > 0, "#C62828", "#616161" )
+
+BU Scorecard Title =
+"BU scorecard: " & FORMAT ( EDATE ( [M-1 Start], -1 ), "mmm yyyy" ) & " vs " & FORMAT ( [M-1 Start], "mmm yyyy" )
+
+
+// ---------------------------------------------------------------------
+// 8. RESPONDER TABLES
+// ---------------------------------------------------------------------
+
+// One row per person even when they replied for several BUs ("BU A, BU C")
+Responder BU =
+CONCATENATEX (
+    SUMMARIZE ( Conversations, Conversations[BU], Conversations[BU Sort] ),
+    Conversations[BU], ", ", Conversations[BU Sort], ASC )
+
+Person Summary Title =
+VAR StartD = MIN ( Conversations[started_date] )
+VAR EndD = MAX ( Conversations[started_date] )
+RETURN "Responders: " & FORMAT ( StartD, "mmm yyyy" )
+    & IF ( FORMAT ( StartD, "yyyymm" ) <> FORMAT ( EndD, "yyyymm" ), " to " & FORMAT ( EndD, "mmm yyyy" ) )
