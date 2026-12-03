@@ -1,4 +1,4 @@
-# Seller-Response-Performance-Analytics
+# Marketplace-Seller-Performance-Analytics
 An end-to-end analytics pipeline and Power BI dashboard built in my day job at an e-commerce marketplace. It pulls Customer Service escalations from the Zendesk API, measures how quickly sellers and internal business units (BUs) reply, and publishes the results to a shared Power BI report that refreshes itself. It is the first working pillar of a wider **Seller Health** framework I am building to profile and manage marketplace sellers.
 
 ---
