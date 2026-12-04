@@ -1,5 +1,5 @@
 # Marketplace-Seller-Performance-Analytics
-An end-to-end analytics pipeline and Power BI dashboard built in my day job at an e-commerce marketplace. It pulls Customer Service escalations from the Zendesk API, measures how quickly sellers and internal business units (BUs) reply, and publishes the results to a shared Power BI report that refreshes itself. It is the first working pillar of a wider **Seller Health** framework I am building to profile and manage marketplace sellers.
+An end-to-end analytics pipeline and Power BI dashboard, built in my day job at an e-commerce marketplace, that tracks two seller metrics the business previously could not see: **Out-of-Stock (OOS) cases** and **seller response time**. It pulls Customer Service cases and escalations from the Zendesk API, profiles the customer cases caused by stock-outs and other seller-side issues, measures how quickly sellers and internal business units (BUs) reply, and publishes the results to a shared Power BI report that refreshes itself. Together, OOS and responsiveness are the first working metrics of a wider **Seller Health** framework I am building to profile and manage marketplace sellers.
 
 ---
 
@@ -25,7 +25,7 @@ To comply with the organisation's data governance standards:
 This project demonstrated:
 - **Technical skills:** REST API integration with OAuth 2.0 (client credentials), incremental (cursor-based) data extraction, rate-limit handling, data cleaning and rule-based classification in pandas, entity matching (email and domain), Parquet data engineering, star-schema data modelling, DAX (time intelligence, fiscal calendars, dynamic titles, conditional formatting), and automated refresh from SharePoint.
 - **Tools:** Python (requests, pandas, pyarrow, openpyxl), Jupyter, Zendesk API, SharePoint / OneDrive, Power BI (Power Query, DAX, Power BI Service), Excel.
-- **Business impact:** A single, trusted measure of seller and BU responsiveness, a monthly and quarterly benchmark that sellers can be held to, visibility of individual slow escalations, and a foundation for the Seller Health scorecard.
+- **Business impact:** A seller-level view of OOS cases that identifies repeat offenders, a single, trusted measure of seller and BU responsiveness, a monthly and quarterly benchmark that sellers can be held to, visibility of individual slow escalations, and a foundation for the Seller Health scorecard.
 
 ### Note
 To keep this README readable, it does not cover every step and document in the actual project. Other work completed includes:
@@ -56,14 +56,18 @@ To keep this README readable, it does not cover every step and document in the a
 The Power BI file (.pbix), the data and the vendor master list are not included for confidentiality reasons.
 
 ## Overview
-The marketplace sells products from several hundred third-party sellers. When a customer raises an issue (a late delivery, a defective item, a refund), Customer Service (CS) often needs help from someone else. They open a **side conversation** in Zendesk: an email thread attached to the customer's ticket, sent to the seller, an internal business unit or a strategic partner.
+The marketplace sells products from several hundred third-party sellers. Unlike many marketplaces, its sellers do not work through a seller management tool or seller portal. Stock updates, order confirmations and issue handling happen outside the platform, mostly by email. The platform therefore captures very few data points on how sellers actually perform, and there was no way to pinpoint the sellers who repeatedly caused problems for customers.
 
-How quickly that party replies decides how quickly the customer gets an answer. Until this project, nobody could see it. Response times lived inside thousands of email threads, with no consistent definition and no way to compare sellers or BUs.
+This project builds that visibility for the two seller behaviours that hurt customers most.
 
-This project turns those threads into one question with a clear answer each month: **who is slowing our customers down, and is it getting better?**
+**1. Out-of-Stock (OOS).** With no live stock feed from sellers, a stock-out usually comes to light only after a customer has ordered and paid. The result is a cancellation, a refund and a customer who may not come back. Each case was logged one by one in Zendesk, so nobody could see which sellers, BUs or fulfilment types (dropship or non-dropship) were behind them, or whether the problem was growing. The OOS view brings these cases together by seller, BU, reason and month, so repeat offenders stand out.
+
+**2. Seller response time.** When a customer raises an issue (a late delivery, a defective item, a refund), Customer Service (CS) often needs help from someone else. They open a **side conversation** in Zendesk: an email thread attached to the customer's ticket, sent to the seller, an internal business unit or a strategic partner. How quickly that party replies decides how quickly the customer gets an answer. Until this project, nobody could see it. Response times lived inside thousands of email threads, with no consistent definition and no way to compare sellers or BUs.
+
+This project turns both signals into one question with a clear answer each month: **which sellers keep letting our customers down, through stock-outs or slow replies, and is it getting better?**
 
 ### Where this fits: the Seller Profiling Framework
-Seller response time is one metric in a four-pillar framework for profiling sellers. This repository delivers the **Customer Service & Responsiveness** metrics, plus the first **Logistics & Fulfilment** view (out-of-stock cases).
+Seller response time is one metric in a four-pillar framework for profiling sellers. This repository delivers the **Customer Service & Responsiveness** metrics and the first **Logistics & Fulfilment** metric, OOS.
 
 ```mermaid
 flowchart TB
@@ -118,6 +122,8 @@ flowchart TB
 ```
 
 ## Business Problem
+- **No seller data from the platform:** Sellers do not use a seller management tool, so there is no stock feed and no record of seller performance on the platform itself.
+- **OOS invisible until a customer complains:** Stock-outs surfaced only as individual customer cases, with no view of which sellers caused them repeatedly.
 - **No shared measure of responsiveness:** Sellers and BUs were described as "slow" or "fast" from memory, with no agreed definition of response time.
 - **Data trapped in email threads:** Every escalation is a Zendesk side conversation. Thousands a month, with no built-in report on how long the other party took to answer.
 - **Noisy signals:** Out-of-office replies, bounce-backs and email-system warnings look like replies and make sellers seem faster than they are.
